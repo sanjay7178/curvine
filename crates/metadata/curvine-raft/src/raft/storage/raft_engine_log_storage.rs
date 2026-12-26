@@ -327,24 +327,46 @@ impl RaftEngineCore {
     pub const SEGMENTS_KEY: &'static [u8] = &[0x06u8];
     pub const NEXT_GROUP_KEY: &'static [u8] = &[0x07u8];
 
+    // Operator hint shared by the construction failures below.
+    const OPEN_HINT: &'static str = "Check that journal.journal_dir exists or can be created, \
+        is writable by the master, and is not locked by another master process.";
+
     pub fn new(conf: &JournalConf, format: bool) -> Self {
         let dir = conf.journal_dir.clone();
+
+        // Same contract as RocksStorageCore::new over DBEngine::new: format
+        // deletes the directory, the full path is then created, and failing to
+        // prepare or open the journal directory is fatal at construction.
+        // Decoding the persisted state lands in init_error instead and fails
+        // closed in init_state with the reseed hint.
         if format && FileUtils::exists(&dir) {
-            FileUtils::delete_path(&dir, true)
-                .unwrap_or_else(|e| panic!("failed to format raft-engine journal dir {dir}: {e}"));
+            FileUtils::delete_path(&dir, true).unwrap_or_else(|e| {
+                panic!(
+                    "failed to format raft-engine journal dir {dir}: {e}. {}",
+                    Self::OPEN_HINT
+                )
+            });
+            info!("Delete(format) exists raft-engine journal dir {dir}");
         }
 
+        FileUtils::create_dir(&dir, true).unwrap_or_else(|e| {
+            panic!(
+                "failed to create raft-engine journal dir {dir}: {e}. {}",
+                Self::OPEN_HINT
+            )
+        });
+
         let config = Config {
-            dir,
+            dir: dir.clone(),
             ..Default::default()
         };
 
-        // Same contract as RocksStorageCore::new over DBEngine::new: failing to
-        // open the journal directory is fatal at construction, while decoding
-        // the persisted state lands in init_error and fails closed in
-        // init_state with the operator hint.
-        let engine = Engine::open(config)
-            .unwrap_or_else(|e| panic!("failed to open raft-engine journal dir: {e}"));
+        let engine = Engine::open(config).unwrap_or_else(|e| {
+            panic!(
+                "failed to open raft-engine journal dir {dir}: {e}. {}",
+                Self::OPEN_HINT
+            )
+        });
 
         let mut core = Self {
             engine,

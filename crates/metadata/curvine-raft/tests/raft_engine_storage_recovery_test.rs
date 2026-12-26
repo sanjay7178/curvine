@@ -103,6 +103,83 @@ fn assert_reseed_required(error: impl ToString, commit: u64, lower: u64, upper: 
     );
 }
 
+// Run RaftEngineCore::new and return its panic message.
+fn open_panic_message(conf: &JournalConf) -> String {
+    let payload = std::panic::catch_unwind(|| RaftEngineCore::new(conf, false))
+        .err()
+        .expect("RaftEngineCore::new must panic");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default()
+}
+
+// Like DBEngine::new, the backend creates the whole journal_dir path, so a
+// journal_dir whose parents do not exist yet opens on both the format and the
+// normal path.
+#[test]
+fn journal_dir_with_missing_parents_is_created() -> CommonResult<()> {
+    let base = test_conf("missing-parents");
+    let root = base.journal_dir.clone();
+    for format in [true, false] {
+        FileUtils::delete_path(&root, true)?;
+        let mut conf = base.clone();
+        conf.journal_dir = format!("{root}/a/b/journal");
+        {
+            let mut storage = RaftEngineCore::new(&conf, format);
+            storage.append(&indexed_entries(1, 3))?;
+        }
+
+        let mut storage = RaftEngineCore::new(&conf, false);
+        storage.init_state()?;
+        assert_eq!(storage.scan_entries(1, 4)?, indexed_entries(1, 3));
+    }
+    FileUtils::delete_path(&root, true)?;
+    Ok(())
+}
+
+// A journal_dir that cannot be created or opened fails at construction with
+// the directory and an operator hint, not a bare engine error.
+#[test]
+fn unopenable_journal_dir_panics_with_an_operator_hint() -> CommonResult<()> {
+    let mut conf = test_conf("unopenable");
+    let root = conf.journal_dir.clone();
+    FileUtils::create_dir(&root, true)?;
+    let file = format!("{root}/not-a-dir");
+    std::fs::write(&file, b"x")?;
+
+    // journal_dir is a regular file: Engine::open fails.
+    conf.journal_dir = file.clone();
+    let message = open_panic_message(&conf);
+    assert!(
+        message.contains(&format!("failed to open raft-engine journal dir {file}")),
+        "{message}"
+    );
+    assert!(
+        message.contains("Check that journal.journal_dir"),
+        "{message}"
+    );
+
+    // A parent of journal_dir is a regular file: creating the path fails.
+    conf.journal_dir = format!("{file}/journal");
+    let message = open_panic_message(&conf);
+    assert!(
+        message.contains(&format!(
+            "failed to create raft-engine journal dir {}",
+            conf.journal_dir
+        )),
+        "{message}"
+    );
+    assert!(
+        message.contains("Check that journal.journal_dir"),
+        "{message}"
+    );
+
+    FileUtils::delete_path(&root, true)?;
+    Ok(())
+}
+
 #[test]
 fn snapshot_covered_entries_survive_reopen_until_compacted() -> CommonResult<()> {
     let conf = test_conf("snapshot-replay-reopen");
