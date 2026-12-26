@@ -160,6 +160,10 @@ fn unopenable_journal_dir_panics_with_an_operator_hint() -> CommonResult<()> {
         message.contains("Check that journal.journal_dir"),
         "{message}"
     );
+    assert!(
+        message.contains("restore a consistent master meta+journal pair from a healthy voter"),
+        "{message}"
+    );
 
     // A parent of journal_dir is a regular file: creating the path fails.
     conf.journal_dir = format!("{file}/journal");
@@ -175,6 +179,7 @@ fn unopenable_journal_dir_panics_with_an_operator_hint() -> CommonResult<()> {
         message.contains("Check that journal.journal_dir"),
         "{message}"
     );
+    assert!(!message.contains("healthy voter"), "{message}");
 
     FileUtils::delete_path(&root, true)?;
     Ok(())

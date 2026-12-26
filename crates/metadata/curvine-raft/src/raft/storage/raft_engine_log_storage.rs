@@ -327,9 +327,16 @@ impl RaftEngineCore {
     pub const SEGMENTS_KEY: &'static [u8] = &[0x06u8];
     pub const NEXT_GROUP_KEY: &'static [u8] = &[0x07u8];
 
-    // Operator hint shared by the construction failures below.
+    // OPEN_HINT is shared by the construction failures below. Engine::open also
+    // fails on a corrupt log body: in the default TolerateTailCorruption mode
+    // raft-engine returns an error for a broken file header or log batch in any
+    // file but the last, so its panic also carries the reseed hint that
+    // init_state prints for a corrupt decoded state.
     const OPEN_HINT: &'static str = "Check that journal.journal_dir exists or can be created, \
         is writable by the master, and is not locked by another master process.";
+    const RESEED_HINT: &'static str = "If the log is corrupted, restore a consistent master \
+        meta+journal pair from a healthy voter; do not restart this voter from an empty, \
+        partial, or corrupted local directory.";
 
     pub fn new(conf: &JournalConf, format: bool) -> Self {
         let dir = conf.journal_dir.clone();
@@ -363,8 +370,9 @@ impl RaftEngineCore {
 
         let engine = Engine::open(config).unwrap_or_else(|e| {
             panic!(
-                "failed to open raft-engine journal dir {dir}: {e}. {}",
-                Self::OPEN_HINT
+                "failed to open raft-engine journal dir {dir}: {e}. {} {}",
+                Self::OPEN_HINT,
+                Self::RESEED_HINT
             )
         });
 
